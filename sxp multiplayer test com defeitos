@@ -1,0 +1,1261 @@
+-- ======================================================
+-- SxP ANIMATION TESTER V3.0 - FIX TOTAL DE SKIN E CORES
+-- CO-OP EDITION (PAREAMENTO & SYNC AVANÇADO)
+-- ======================================================
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local HttpService = game:GetService("HttpService")
+local TextChatService = game:GetService("TextChatService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local lp = Players.LocalPlayer
+
+-- ======================================================
+-- FIX 1: SISTEMA SEGURO DE GUI PARA DELTA E MOBILE
+-- ======================================================
+local CoreGui = pcall(function() return game:GetService("CoreGui") end) and game:GetService("CoreGui") or nil
+local targetGuiParent = (gethui and gethui()) or CoreGui or lp:WaitForChild("PlayerGui")
+
+if targetGuiParent:FindFirstChild("SxP_Tester") then
+    targetGuiParent.SxP_Tester:Destroy()
+end
+
+-- ======================================================
+-- FIX 2: PREVENÇÃO DE ERROS DE ARQUIVOS (PCALL)
+-- ======================================================
+local folderName = "SxP anims"
+local editorFolder = "AvatarProjects_JSON"
+local editorFolderMale = "AvatarProjects_Male_JSON"
+
+pcall(function()
+    if not isfolder(folderName) then makefolder(folderName) end
+    if not isfolder(editorFolder) then makefolder(editorFolder) end
+    if not isfolder(editorFolderMale) then makefolder(editorFolderMale) end
+end)
+
+local selectedFile = nil
+local selectedFemaleBody = nil
+local selectedMaleBody = "0.json"
+local selectedPlayer = nil
+local isPlaying = false
+local animConnection = nil
+local dummy1, dummy2 = nil, nil
+local cloneParts1, cloneParts2 = {}, {}
+local customPhysicsObjects = {}
+local myOrigCFrame = nil -- Variável para salvar a posição e não prender dentro do outro
+
+local isPlayer1 = true 
+local isNaked = false
+
+local pairedPlayer = nil
+local activeInvites = {}
+local syncExecuteCFrame = nil -- Sincronizador de posição da animação
+
+-- ======================================================
+-- FUNÇÕES DE UTILIDADE E SYNC
+-- ======================================================
+local function getSortedFiles(folder)
+    local files = {}
+    pcall(function()
+        local rawFiles = listfiles(folder)
+        for _, f in ipairs(rawFiles) do
+            table.insert(files, f:match("([^/]+)$") or f:match("([^\\]+)$"))
+        end
+        table.sort(files)
+    end)
+    return files
+end
+
+local function sendSync(msg)
+    pcall(function() TextChatService.TextChannels.RBXGeneral:SendAsync(msg) end)
+    pcall(function() ReplicatedStorage.DefaultChatSystemChatEvents.SayMessageRequest:FireServer(msg, "All") end)
+end
+
+local function playEmote(assetId)
+    pcall(function()
+        if not lp.Character then return end
+        local hum = lp.Character:FindFirstChildWhichIsA("Humanoid")
+        if hum then
+            local animator = hum:FindFirstChildWhichIsA("Animator")
+            if animator then
+                local anim = Instance.new("Animation")
+                anim.AnimationId = "rbxassetid://" .. tostring(assetId)
+                local track = animator:LoadAnimation(anim)
+                track:Play()
+            end
+        end
+    end)
+end
+
+-- ======================================================
+-- NOVO: ENVIO DE SINAL DE BACKUP PARA SYNC 2 E 3
+-- ======================================================
+local function sendBackupSync(action)
+    pcall(function()
+        if not lp.Character or not lp.Character:FindFirstChild("HumanoidRootPart") then return end
+        local hrp = lp.Character.HumanoidRootPart
+        local hum = lp.Character:FindFirstChildWhichIsA("Humanoid")
+        
+        if action == "NakedON" then
+            hrp.CFrame = CFrame.new(hrp.Position) * CFrame.Angles(0, math.rad(-157), 0)
+        elseif action == "NakedOFF" then
+            hrp.CFrame = CFrame.new(hrp.Position) * CFrame.Angles(0, math.rad(157), 0)
+        elseif action == "Stop" then
+            if hum then hum.Jump = true end
+            -- Rotação de backup detectável simulando o pulo + 360
+            hrp.CFrame = CFrame.new(hrp.Position) * CFrame.Angles(0, math.rad(175), 0)
+        end
+    end)
+end
+
+-- ======================================================
+-- SISTEMA DE VISIBILIDADE & TROCA DE ROUPA DINÂMICA
+-- ======================================================
+local function setCharVisibility(char, isVisible)
+    if not char then return end
+    for _, v in pairs(char:GetDescendants()) do
+        if v:IsA("BasePart") and v.Name ~= "HumanoidRootPart" then
+            if not isVisible then
+                if v.Transparency < 1 then 
+                    v:SetAttribute("OrigTrans", v.Transparency)
+                    v.Transparency = 1 
+                end
+                -- FIX CAMERA: Remove a colisão física para a câmera não dar zoom forçado
+                v:SetAttribute("OrigCollide", v.CanCollide)
+                v:SetAttribute("OrigQuery", v.CanQuery)
+                v.CanCollide = false
+                v.CanQuery = false
+            else
+                local orig = v:GetAttribute("OrigTrans")
+                if orig then 
+                    v.Transparency = orig
+                    v:SetAttribute("OrigTrans", nil)
+                end
+                local origC = v:GetAttribute("OrigCollide")
+                if origC ~= nil then v.CanCollide = origC v:SetAttribute("OrigCollide", nil) end
+                local origQ = v:GetAttribute("OrigQuery")
+                if origQ ~= nil then v.CanQuery = origQ v:SetAttribute("OrigQuery", nil) end
+            end
+        elseif v:IsA("Decal") or v:IsA("Texture") then
+            if not isVisible then
+                if v.Transparency < 1 then 
+                    v:SetAttribute("OrigTrans", v.Transparency)
+                    v.Transparency = 1 
+                end
+            else
+                local orig = v:GetAttribute("OrigTrans")
+                if orig then 
+                    v.Transparency = orig
+                    v:SetAttribute("OrigTrans", nil)
+                end
+            end
+        elseif v:IsA("ParticleEmitter") or v:IsA("Trail") or v:IsA("Beam") then
+            if not isVisible then
+                v:SetAttribute("OrigEnabled", v.Enabled)
+                v.Enabled = false
+            else
+                local orig = v:GetAttribute("OrigEnabled")
+                if orig ~= nil then 
+                    v.Enabled = orig
+                    v:SetAttribute("OrigEnabled", nil)
+                end
+            end
+        end
+    end
+end
+
+local function updateCloneClothes(clone, originalChar, removeClothes)
+    if not clone or not originalChar then return end
+    for _, v in pairs(clone:GetChildren()) do
+        if v:IsA("Shirt") or v:IsA("Pants") or v:IsA("ShirtGraphic") then
+            v:Destroy()
+        end
+    end
+    if not removeClothes then
+        for _, v in pairs(originalChar:GetChildren()) do
+            if v:IsA("Shirt") or v:IsA("Pants") or v:IsA("ShirtGraphic") then
+                v:Clone().Parent = clone
+            end
+        end
+    end
+end
+
+-- ======================================================
+-- SISTEMA DE UI
+-- ======================================================
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "SxP_Tester"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.Parent = targetGuiParent
+
+local MainFrame = Instance.new("Frame")
+MainFrame.Size = UDim2.new(0, 280, 0, 560)
+MainFrame.Position = UDim2.new(0.5, -140, 0.5, -280)
+MainFrame.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
+MainFrame.BorderSizePixel = 0
+MainFrame.Active = true
+MainFrame.Parent = ScreenGui
+Instance.new("UICorner", MainFrame).CornerRadius = UDim.new(0, 12)
+
+local dragging = false
+local dragInput, dragStart, startPos
+
+MainFrame.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = true
+        dragStart = input.Position
+        startPos = MainFrame.Position
+        
+        input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then
+                dragging = false
+            end
+        end)
+    end
+end)
+
+MainFrame.InputChanged:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+        dragInput = input
+    end
+end)
+
+game:GetService("UserInputService").InputChanged:Connect(function(input)
+    if input == dragInput and dragging then
+        local delta = input.Position - dragStart
+        MainFrame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+    end
+end)
+
+local Title = Instance.new("TextLabel")
+Title.Size = UDim2.new(1, 0, 0, 40)
+Title.BackgroundTransparency = 1
+Title.Text = "SxP Anim Tester V3.0"
+Title.TextColor3 = Color3.fromRGB(255, 255, 255)
+Title.Font = Enum.Font.GothamBold
+Title.TextSize = 18
+Title.Parent = MainFrame
+
+local function createDropdownBtn(text, yPos, color)
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(0.8, 0, 0, 35)
+    btn.Position = UDim2.new(0.1, 0, 0, yPos)
+    btn.BackgroundColor3 = color or Color3.fromRGB(40, 40, 45)
+    btn.TextColor3 = Color3.fromRGB(200, 200, 200)
+    btn.Font = Enum.Font.Gotham
+    btn.TextSize = 13
+    btn.Text = text
+    btn.Parent = MainFrame
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
+    return btn
+end
+
+local AnimBtn = createDropdownBtn("🎬 Animação: Nenhuma ▼", 45)
+local FemaleBodyBtn = createDropdownBtn("👗 Corpo Fem: Nenhum ▼", 85)
+local MaleBodyBtn = createDropdownBtn("👔 Corpo Masc: 0.json ▼", 125)
+MaleBodyBtn.BackgroundTransparency = 0.5
+MaleBodyBtn.TextTransparency = 0.4
+
+local PlayerBtn = createDropdownBtn("👤 Jogador Alvo ▼", 165)
+local RoleBtn = createDropdownBtn("SOU: PLAYER 1 (FEMALE)", 210, Color3.fromRGB(200, 100, 150))
+RoleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+RoleBtn.Font = Enum.Font.GothamBold
+
+local NakedBtn = createDropdownBtn("MODO: COM ROUPAS", 250, Color3.fromRGB(50, 50, 60))
+NakedBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+NakedBtn.Font = Enum.Font.GothamBold
+
+local CoopBtn = createDropdownBtn("🤝 Convite Pareamento", 295, Color3.fromRGB(40, 100, 170))
+CoopBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+CoopBtn.Font = Enum.Font.GothamBold
+
+local InviteFrame = Instance.new("ScrollingFrame")
+InviteFrame.Size = UDim2.new(0.8, 0, 0, 70)
+InviteFrame.Position = UDim2.new(0.1, 0, 0, 340)
+InviteFrame.BackgroundColor3 = Color3.fromRGB(30, 30, 35)
+InviteFrame.BorderSizePixel = 0
+InviteFrame.ScrollBarThickness = 4
+InviteFrame.Parent = MainFrame
+Instance.new("UICorner", InviteFrame).CornerRadius = UDim.new(0, 8)
+local InviteLayout = Instance.new("UIListLayout", InviteFrame)
+InviteLayout.Padding = UDim.new(0, 5)
+InviteLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+    InviteFrame.CanvasSize = UDim2.new(0, 0, 0, InviteLayout.AbsoluteContentSize.Y)
+end)
+
+local PairingStatus = Instance.new("TextLabel")
+PairingStatus.Size = UDim2.new(0.8, 0, 0, 20)
+PairingStatus.Position = UDim2.new(0.1, 0, 0, 460)
+PairingStatus.BackgroundTransparency = 1
+PairingStatus.TextColor3 = Color3.fromRGB(150, 150, 150)
+PairingStatus.Font = Enum.Font.Gotham
+PairingStatus.TextSize = 11
+PairingStatus.Name = "PairingStatus"
+PairingStatus.Text = "Status: Não pareado"
+PairingStatus.Parent = MainFrame
+
+local ExecBtn = Instance.new("TextButton")
+ExecBtn.Size = UDim2.new(0.8, 0, 0, 45)
+ExecBtn.Position = UDim2.new(0.1, 0, 1, -55)
+ExecBtn.BackgroundColor3 = Color3.fromRGB(0, 170, 100)
+ExecBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+ExecBtn.Font = Enum.Font.GothamBold
+ExecBtn.TextSize = 16
+ExecBtn.Text = "EXECUTAR"
+ExecBtn.Name = "ExecBtn"
+ExecBtn.Parent = MainFrame
+Instance.new("UICorner", ExecBtn).CornerRadius = UDim.new(0, 8)
+
+local ListFrame = Instance.new("ScrollingFrame")
+ListFrame.Size = UDim2.new(0.8, 0, 0, 140)
+ListFrame.Position = UDim2.new(0.1, 0, 0, 205)
+ListFrame.BackgroundColor3 = Color3.fromRGB(35, 35, 40)
+ListFrame.BorderSizePixel = 0
+ListFrame.ScrollBarThickness = 6
+ListFrame.ScrollingEnabled = true
+ListFrame.Active = true
+ListFrame.Visible = false
+ListFrame.ZIndex = 10 
+ListFrame.Parent = MainFrame
+Instance.new("UICorner", ListFrame).CornerRadius = UDim.new(0, 8)
+
+local ListLayout = Instance.new("UIListLayout")
+ListLayout.Parent = ListFrame
+ListLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+    ListFrame.CanvasSize = UDim2.new(0, 0, 0, ListLayout.AbsoluteContentSize.Y)
+end)
+
+-- ======================================================
+-- LÓGICA DA UI
+-- ======================================================
+local currentListMode = nil
+
+local function toggleList(mode, yPos)
+    if ListFrame.Visible and currentListMode == mode then
+        ListFrame.Visible = false
+        return false
+    end
+    for _, v in pairs(ListFrame:GetChildren()) do
+        if v:IsA("TextButton") then v:Destroy() end
+    end
+    currentListMode = mode
+    ListFrame.Position = UDim2.new(0.1, 0, 0, yPos)
+    ListFrame.Visible = true
+    return true
+end
+
+local function addListItem(text, callback, imgUrl)
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(1, 0, 0, 35)
+    btn.BackgroundColor3 = Color3.fromRGB(45, 45, 50)
+    btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    btn.Text = "  " .. text
+    btn.TextXAlignment = Enum.TextXAlignment.Left
+    btn.Font = Enum.Font.Gotham
+    btn.TextSize = 12
+    btn.ZIndex = 11
+    btn.Parent = ListFrame
+    
+    if imgUrl then
+        btn.Text = "        " .. text
+        local img = Instance.new("ImageLabel")
+        img.Size = UDim2.new(0, 25, 0, 25)
+        img.Position = UDim2.new(0, 5, 0, 5)
+        img.BackgroundTransparency = 1
+        img.Image = imgUrl
+        img.ZIndex = 11
+        img.Parent = btn
+    end
+    btn.MouseButton1Click:Connect(function() callback() ListFrame.Visible = false end)
+end
+
+local function unpairPlayers()
+    if pairedPlayer then
+        pairedPlayer = nil
+        selectedPlayer = nil
+        PlayerBtn.Text = "👤 Jogador Alvo ▼"
+        PairingStatus.Text = "Despareado."
+        playEmote("94459884375170") -- Emote No / Cancel
+    end
+end
+
+AnimBtn.MouseButton1Click:Connect(function()
+    if not toggleList("Anim", 80) then return end
+    local files = getSortedFiles(folderName)
+    if #files == 0 then addListItem("Nenhum arquivo", function() end); return end
+    for _, name in ipairs(files) do
+        addListItem(name, function() 
+            selectedFile = name
+            AnimBtn.Text = "🎬 " .. name .. " ▼" 
+            
+            -- SISTEMA DE TROCA AUTOMÁTICA DO CORPO MASCULINO
+            local bodyNum = name:match("_(%d+)%.json$")
+            if bodyNum then
+                local foundMale = bodyNum .. ".json"
+                pcall(function()
+                    if isfolder(editorFolderMale) then
+                        for _, mf in pairs(listfiles(editorFolderMale)) do
+                            local mName = mf:match("([^/]+)$") or mf:match("([^\\]+)$")
+                            if mName == bodyNum .. ".json" or mName:match("_" .. bodyNum .. "%.json$") then
+                                foundMale = mName
+                                break
+                            end
+                        end
+                    end
+                end)
+                selectedMaleBody = foundMale
+            else
+                selectedMaleBody = "0.json"
+            end
+            MaleBodyBtn.Text = "👔 " .. selectedMaleBody .. " ▼"
+        end)
+    end
+end)
+
+FemaleBodyBtn.MouseButton1Click:Connect(function()
+    if not toggleList("FemaleBody", 120) then return end
+    local files = {}
+    pcall(function() files = listfiles(editorFolder) end)
+    addListItem("Nenhum", function() selectedFemaleBody = nil; FemaleBodyBtn.Text = "👗 Corpo Fem: Nenhum ▼" end)
+    for _, f in pairs(files) do
+        local name = f:match("([^/]+)$") or f:match("([^\\]+)$")
+        addListItem(name, function() selectedFemaleBody = name; FemaleBodyBtn.Text = "👗 " .. name .. " ▼" end)
+    end
+end)
+
+MaleBodyBtn.MouseButton1Click:Connect(function()
+    -- BLOQUEADO PROPOSITALMENTE COMO NO SXP ANTIGO
+end)
+
+PlayerBtn.MouseButton1Click:Connect(function()
+    if not toggleList("Player", 200) then return end
+    if pairedPlayer then
+        addListItem("Desparear (" .. pairedPlayer.Name .. ")", function() unpairPlayers() end, "rbxthumb://type=AvatarHeadShot&id=" .. pairedPlayer.UserId .. "&w=48&h=48")
+    else
+        for _, plr in pairs(Players:GetPlayers()) do
+            if plr ~= lp then
+                addListItem(plr.Name, function() 
+                    selectedPlayer = plr
+                    PlayerBtn.Text = "👤 " .. plr.Name .. " ▼"
+                end, "rbxthumb://type=AvatarHeadShot&id=" .. plr.UserId .. "&w=48&h=48")
+            end
+        end
+    end
+end)
+
+local function updateRoleUI()
+    if isPlayer1 then
+        RoleBtn.Text = "SOU: PLAYER 1 (FEMALE)"
+        RoleBtn.BackgroundColor3 = Color3.fromRGB(200, 100, 150)
+    else
+        RoleBtn.Text = "SOU: PLAYER 2 (MALE)"
+        RoleBtn.BackgroundColor3 = Color3.fromRGB(100, 150, 200)
+    end
+end
+
+RoleBtn.MouseButton1Click:Connect(function()
+    isPlayer1 = not isPlayer1
+    updateRoleUI()
+end)
+
+local function updateNakedUI()
+    if isNaked then
+        NakedBtn.Text = "MODO: SEM ROUPAS"
+        NakedBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 50)
+    else
+        NakedBtn.Text = "MODO: COM ROUPAS"
+        NakedBtn.BackgroundColor3 = Color3.fromRGB(50, 50, 60)
+    end
+end
+
+NakedBtn.MouseButton1Click:Connect(function()
+    isNaked = not isNaked
+    updateNakedUI()
+    if isNaked then 
+        playEmote("86830387246209") 
+        sendBackupSync("NakedON")
+    else 
+        playEmote("114386008104939") 
+        sendBackupSync("NakedOFF")
+    end
+    
+    if isPlaying then
+        local targetChar = selectedPlayer and selectedPlayer.Character or nil
+        updateCloneClothes(dummy1, isPlayer1 and lp.Character or targetChar, isNaked)
+        updateCloneClothes(dummy2, isPlayer1 and targetChar or lp.Character, isNaked)
+    end
+end)
+
+-- ======================================================
+-- SISTEMA DE CO-OP (TOTALMENTE EM EMOTES COM LIMPEZA)
+-- ======================================================
+local function createInviteUI(plr)
+    if activeInvites[plr] then return end
+    activeInvites[plr] = true
+    
+    local inviteBox = Instance.new("Frame")
+    inviteBox.Size = UDim2.new(1, 0, 0, 35)
+    inviteBox.BackgroundColor3 = Color3.fromRGB(45, 45, 50)
+    inviteBox.Parent = InviteFrame
+    Instance.new("UICorner", inviteBox).CornerRadius = UDim.new(0, 4)
+    
+    local img = Instance.new("ImageLabel")
+    img.Size = UDim2.new(0, 25, 0, 25)
+    img.Position = UDim2.new(0, 5, 0, 5)
+    img.BackgroundTransparency = 1
+    img.Image = "rbxthumb://type=AvatarHeadShot&id=" .. plr.UserId .. "&w=48&h=48"
+    img.Parent = inviteBox
+    Instance.new("UICorner", img).CornerRadius = UDim.new(0, 4)
+    
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(0, 100, 0, 35)
+    lbl.Position = UDim2.new(0, 35, 0, 0)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = plr.Name
+    lbl.TextColor3 = Color3.fromRGB(255, 255, 255)
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Font = Enum.Font.Gotham
+    lbl.TextSize = 11
+    lbl.Parent = inviteBox
+    
+    local btnYes = Instance.new("TextButton")
+    btnYes.Size = UDim2.new(0, 25, 0, 25)
+    btnYes.Position = UDim2.new(1, -60, 0, 5)
+    btnYes.BackgroundColor3 = Color3.fromRGB(0, 170, 0)
+    btnYes.Text = "✅"
+    btnYes.TextColor3 = Color3.fromRGB(255, 255, 255)
+    btnYes.Parent = inviteBox
+    Instance.new("UICorner", btnYes).CornerRadius = UDim.new(0, 4)
+    
+    local btnNo = Instance.new("TextButton")
+    btnNo.Size = UDim2.new(0, 25, 0, 25)
+    btnNo.Position = UDim2.new(1, -30, 0, 5)
+    btnNo.BackgroundColor3 = Color3.fromRGB(170, 0, 0)
+    btnNo.Text = "X"
+    btnNo.TextColor3 = Color3.fromRGB(255, 255, 255)
+    btnNo.Font = Enum.Font.GothamBold
+    btnNo.Parent = inviteBox
+    Instance.new("UICorner", btnNo).CornerRadius = UDim.new(0, 4)
+    
+    btnYes.MouseButton1Click:Connect(function()
+        if pairedPlayer and pairedPlayer ~= plr then
+            unpairPlayers()
+        end
+        playEmote("17056302994") -- Novo Emote: Accept
+        pairedPlayer = plr
+        selectedPlayer = plr
+        PlayerBtn.Text = "👤 " .. plr.Name .. " ▼"
+        PairingStatus.Text = "Pareado com: " .. plr.Name
+        inviteBox:Destroy()
+        activeInvites[plr] = nil
+    end)
+    
+    btnNo.MouseButton1Click:Connect(function()
+        playEmote("91859447546478") -- Novo Emote: Reject
+        inviteBox:Destroy()
+        activeInvites[plr] = nil
+        PairingStatus.Text = "Convite recusado"
+    end)
+end
+
+CoopBtn.MouseButton1Click:Connect(function()
+    if pairedPlayer then
+        PairingStatus.Text = "Pra um novo pareamento você precisa sair do atual"
+        return
+    end
+    playEmote("86464956890535")
+    PairingStatus.Text = "Convite enviado..."
+end)
+
+-- NOVO LOOP DE DETECÇÃO DE EMOTES (E BACKUP SYNC) REDUZIDO PARA 0.1s
+task.spawn(function()
+    local monitoredTracks = {}
+    while task.wait(0.1) do
+        local activeTracks = {}
+        if lp.Character and lp.Character:FindFirstChild("HumanoidRootPart") then
+            for _, plr in pairs(Players:GetPlayers()) do
+                if plr ~= lp and plr.Character and plr.Character:FindFirstChild("HumanoidRootPart") then
+                    
+                    -- DETECÇÃO 2 E 3: BACKUP SYNC (Movimentos / Rotação)
+                    if pairedPlayer == plr then
+                        local pHrp = plr.Character.HumanoidRootPart
+                        local pHum = plr.Character:FindFirstChildWhichIsA("Humanoid")
+                        if pHrp and pHum then
+                            local yRot = math.deg(pHrp.Orientation.Y)
+                            
+                            -- Detecção Sem Roupa (157 ou -157 graus)
+                            if math.abs(yRot - 157) < 3 then
+                                if isNaked then
+                                    isNaked = false
+                                    updateNakedUI()
+                                    if isPlaying then
+                                        local targetChar = selectedPlayer and selectedPlayer.Character or nil
+                                        updateCloneClothes(dummy1, isPlayer1 and lp.Character or targetChar, isNaked)
+                                        updateCloneClothes(dummy2, isPlayer1 and targetChar or lp.Character, isNaked)
+                                    end
+                                end
+                            elseif math.abs(yRot - (-157)) < 3 then
+                                if not isNaked then
+                                    isNaked = true
+                                    updateNakedUI()
+                                    if isPlaying then
+                                        local targetChar = selectedPlayer and selectedPlayer.Character or nil
+                                        updateCloneClothes(dummy1, isPlayer1 and lp.Character or targetChar, isNaked)
+                                        updateCloneClothes(dummy2, isPlayer1 and targetChar or lp.Character, isNaked)
+                                    end
+                                end
+                            end
+                            
+                            -- Detecção Parar (Pulo + ~175 graus para segurança do 360)
+                            if pHum.Jump and math.abs(yRot - 175) < 5 then
+                                if isPlaying then
+                                    stopAnim()
+                                end
+                            end
+                        end
+                    end
+                    
+                    -- DETECÇÃO 1: EMOTES
+                    local hum = plr.Character:FindFirstChildWhichIsA("Humanoid")
+                    if hum then
+                        local animator = hum:FindFirstChildWhichIsA("Animator")
+                        if animator then
+                            for _, track in pairs(animator:GetPlayingAnimationTracks()) do
+                                if track.Animation and track.Animation.AnimationId then
+                                    activeTracks[track] = true
+                                    local id = track.Animation.AnimationId:match("%d+")
+                                    
+                                    if id and not monitoredTracks[track] then
+                                        monitoredTracks[track] = true
+                                        
+                                        if id == "86464956890535" then
+                                            PairingStatus.Text = "Usuário de script detectado!"
+                                            createInviteUI(plr)
+                                        elseif id == "17056302994" then
+                                            if PairingStatus.Text == "Convite enviado..." then
+                                                pairedPlayer = plr
+                                                selectedPlayer = plr
+                                                PlayerBtn.Text = "👤 " .. plr.Name .. " ▼"
+                                                PairingStatus.Text = "Convite de pareamento aceito!"
+                                                
+                                                task.spawn(function()
+                                                    task.wait(0.5)
+                                                    if isNaked then playEmote("86830387246209") else playEmote("114386008104939") end
+                                                end)
+                                            end
+                                        elseif id == "91859447546478" then
+                                            if PairingStatus.Text == "Convite enviado..." then
+                                                PairingStatus.Text = "Seu convite foi recusado."
+                                            end
+                                        elseif id == "94459884375170" then
+                                            if pairedPlayer == plr then
+                                                pairedPlayer = nil
+                                                PlayerBtn.Text = "👤 Jogador Alvo ▼"
+                                                PairingStatus.Text = "Pareamento recusado/desfeito."
+                                            end
+                                        elseif id == "92849748107049" then
+                                            if pairedPlayer == plr and isPlaying then
+                                                stopAnim()
+                                            end
+                                        elseif id == "86830387246209" then
+                                            if pairedPlayer == plr and not isNaked then
+                                                isNaked = true
+                                                updateNakedUI()
+                                                if isPlaying then
+                                                    local targetChar = selectedPlayer and selectedPlayer.Character or nil
+                                                    updateCloneClothes(dummy1, isPlayer1 and lp.Character or targetChar, isNaked)
+                                                    updateCloneClothes(dummy2, isPlayer1 and targetChar or lp.Character, isNaked)
+                                                end
+                                            end
+                                        elseif id == "114386008104939" then
+                                            if pairedPlayer == plr and isNaked then
+                                                isNaked = false
+                                                updateNakedUI()
+                                                if isPlaying then
+                                                    local targetChar = selectedPlayer and selectedPlayer.Character or nil
+                                                    updateCloneClothes(dummy1, isPlayer1 and lp.Character or targetChar, isNaked)
+                                                    updateCloneClothes(dummy2, isPlayer1 and targetChar or lp.Character, isNaked)
+                                                end
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        for track, _ in pairs(monitoredTracks) do
+            if not activeTracks[track] then
+                monitoredTracks[track] = nil
+            end
+        end
+    end
+end)
+
+-- ======================================================
+-- SISTEMA DE CLONAGEM E ACESSÓRIOS CORRIGIDO
+-- ======================================================
+local function createClone(char, rigTarget, removeClothes)
+    local clone = Instance.new("Model")
+    clone.Name = char.Name .. "_Clone"
+    
+    local partsToMake = rigTarget == "R6" 
+        and {"Head", "Torso", "Right Arm", "Left Arm", "Right Leg", "Left Leg", "HumanoidRootPart"}
+        or {"Head", "UpperTorso", "LowerTorso", "RightUpperArm", "RightLowerArm", "RightHand", "LeftUpperArm", "LeftLowerArm", "LeftHand", "RightUpperLeg", "RightLowerLeg", "RightFoot", "LeftUpperLeg", "LeftLowerLeg", "LeftFoot", "HumanoidRootPart"}
+        
+    local createdParts = {}
+    local realHead = char:FindFirstChild("Head")
+    local bodyColors = char:FindFirstChildWhichIsA("BodyColors")
+    
+    for _, pName in ipairs(partsToMake) do
+        local p
+        local origPart = char:FindFirstChild(pName)
+        
+        if pName == "Head" and realHead then
+            p = realHead:Clone()
+            p.Name = pName
+            p.Anchored = true
+            p.CanCollide = false
+            p.Transparency = 0
+            
+            for _, child in pairs(p:GetChildren()) do
+                if not (child:IsA("Decal") or child:IsA("Texture") or child:IsA("SpecialMesh") or child:IsA("SurfaceAppearance") or child:IsA("FaceControls") or child:IsA("WrapLayer") or child:IsA("Attachment")) then
+                    child:Destroy()
+                end
+            end
+            
+            if p:IsA("BasePart") and not p:IsA("MeshPart") then p.Material = Enum.Material.SmoothPlastic end
+        else
+            p = Instance.new("Part")
+            p.Name = pName
+            p.Anchored = true
+            p.CanCollide = false
+            p.Transparency = (pName == "HumanoidRootPart") and 1 or 0
+            p.Material = Enum.Material.SmoothPlastic
+        end
+        
+        if bodyColors then
+            if pName == "Head" then p.Color = bodyColors.HeadColor3
+            elseif pName:match("Torso") then p.Color = bodyColors.TorsoColor3
+            elseif pName:match("Left") and (pName:match("Arm") or pName:match("Hand")) then p.Color = bodyColors.LeftArmColor3
+            elseif pName:match("Right") and (pName:match("Arm") or pName:match("Hand")) then p.Color = bodyColors.RightArmColor3
+            elseif pName:match("Left") and (pName:match("Leg") or pName:match("Foot")) then p.Color = bodyColors.LeftLegColor3
+            elseif pName:match("Right") and (pName:match("Leg") or pName:match("Foot")) then p.Color = bodyColors.RightLegColor3
+            else p.Color = bodyColors.TorsoColor3 end
+        else
+            if origPart and origPart:IsA("BasePart") then p.Color = origPart.Color else p.Color = Color3.fromRGB(200, 200, 200) end
+        end
+        
+        if pName == "Head" then 
+            if rigTarget == "R6" then
+                if p:IsA("MeshPart") then p.Size = Vector3.new(1.25, 1.25, 1.25)
+                else p.Size = Vector3.new(2,1,1) local origMesh = p:FindFirstChildOfClass("SpecialMesh") if origMesh then origMesh.Scale = Vector3.new(1.25, 1.25, 1.25) end end
+            else if not realHead then p.Size = Vector3.new(1,1,1) end end
+        elseif rigTarget == "R6" then
+            if pName == "Torso" then p.Size = Vector3.new(2,2,1) else p.Size = Vector3.new(1,2,1) end
+        else
+            p.Size = Vector3.new(1,1,1)
+        end
+        p.Parent = clone
+        createdParts[pName] = p
+    end
+
+    for _, v in pairs(char:GetChildren()) do
+        if v:IsA("BodyColors") or v:IsA("CharacterMesh") then v:Clone().Parent = clone
+        elseif v:IsA("Shirt") or v:IsA("Pants") or v:IsA("ShirtGraphic") then if not removeClothes then v:Clone().Parent = clone end end
+    end
+    
+    for _, acc in pairs(char:GetChildren()) do
+        if acc:IsA("Accessory") then
+            local accClone = acc:Clone()
+            for _, v in pairs(accClone:GetDescendants()) do
+                if v:IsA("BasePart") or v:IsA("Decal") or v:IsA("Texture") then
+                    local origTrans = v:GetAttribute("OrigTrans")
+                    if origTrans then v.Transparency = origTrans end
+                    v:SetAttribute("OrigTrans", nil)
+                elseif v:IsA("ParticleEmitter") or v:IsA("Trail") or v:IsA("Beam") then
+                    local origEnabled = v:GetAttribute("OrigEnabled")
+                    if origEnabled ~= nil then v.Enabled = origEnabled end
+                    v:SetAttribute("OrigEnabled", nil)
+                end
+            end
+            local handle = accClone:FindFirstChild("Handle") or accClone:FindFirstChildWhichIsA("BasePart")
+            if handle then
+                accClone.Parent = clone
+                handle.Anchored = false 
+                handle.CanCollide = false
+                for _, child in pairs(handle:GetChildren()) do
+                    if child:IsA("JointInstance") or child:IsA("WeldConstraint") then child:Destroy() end
+                end
+                for _, scr in pairs(accClone:GetDescendants()) do
+                    if scr:IsA("Script") or scr:IsA("LocalScript") then scr:Destroy() end
+                end
+                
+                local origHandle = acc:FindFirstChild(handle.Name)
+                local charPart = nil
+                local origWeld = origHandle and (origHandle:FindFirstChild("AccessoryWeld") or origHandle:FindFirstChildWhichIsA("Weld"))
+                
+                if origWeld and origWeld.Part0 then
+                    charPart = origWeld.Part0
+                elseif origHandle then
+                    for _, child in pairs(origHandle:GetChildren()) do
+                        if child:IsA("JointInstance") and child.Part0 and child.Part1 then
+                            if child.Part0:IsDescendantOf(char) and not child.Part0:IsDescendantOf(acc) then charPart = child.Part0 break
+                            elseif child.Part1:IsDescendantOf(char) and not child.Part1:IsDescendantOf(acc) then charPart = child.Part1 break end
+                        end
+                    end
+                    if not charPart then
+                        local att = origHandle:FindFirstChildWhichIsA("Attachment")
+                        if att then
+                            for _, p in pairs(char:GetChildren()) do
+                                if p:IsA("BasePart") and p:FindFirstChild(att.Name) then charPart = p break end
+                            end
+                        end
+                        if not charPart then charPart = char:FindFirstChild("Head") or char:FindFirstChild("Torso") or char:FindFirstChild("UpperTorso") end
+                    end
+                end
+                
+                if origHandle and charPart then
+                    local mappedName = charPart.Name
+                    if rigTarget == "R6" then
+                        if mappedName:match("Torso") then mappedName = "Torso"
+                        elseif mappedName:match("Left.*Arm") or mappedName == "LeftHand" then mappedName = "Left Arm"
+                        elseif mappedName:match("Right.*Arm") or mappedName == "RightHand" then mappedName = "Right Arm"
+                        elseif mappedName:match("Left.*Leg") or mappedName == "LeftFoot" then mappedName = "Left Leg"
+                        elseif mappedName:match("Right.*Leg") or mappedName == "RightFoot" then mappedName = "Right Leg"
+                        else mappedName = "Head" end
+                    end
+                    local targetPart = createdParts[mappedName] or createdParts["Head"]
+                    
+                    local w = Instance.new("Weld")
+                    w.Name = "AccessoryWeld"
+                    w.Part0 = targetPart
+                    w.Part1 = handle
+                    
+                    if origWeld then
+                        w.C0 = origWeld.C0
+                        w.C1 = origWeld.C1
+                    else
+                        local offsetFromMappedPart = CFrame.new()
+                        if rigTarget == "R6" then
+                            if charPart.Name == "UpperTorso" then offsetFromMappedPart = CFrame.new(0, 0.35, 0)
+                            elseif charPart.Name == "LowerTorso" then offsetFromMappedPart = CFrame.new(0, -0.65, 0)
+                            elseif charPart.Name:match("UpperArm") then offsetFromMappedPart = CFrame.new(0, 0.375, 0)
+                            elseif charPart.Name:match("LowerArm") then offsetFromMappedPart = CFrame.new(0, -0.125, 0)
+                            elseif charPart.Name:match("Hand") then offsetFromMappedPart = CFrame.new(0, -0.625, 0)
+                            elseif charPart.Name:match("UpperLeg") then offsetFromMappedPart = CFrame.new(0, 0.375, 0)
+                            elseif charPart.Name:match("LowerLeg") then offsetFromMappedPart = CFrame.new(0, -0.125, 0)
+                            elseif charPart.Name:match("Foot") then offsetFromMappedPart = CFrame.new(0, -0.625, 0)
+                            end
+                        end
+                        w.C0 = offsetFromMappedPart * charPart.CFrame:ToObjectSpace(origHandle.CFrame)
+                        w.C1 = CFrame.new()
+                    end
+                    w.Parent = handle
+                end
+            end
+        end
+    end
+    
+    local hum = Instance.new("Humanoid")
+    hum.RigType = rigTarget == "R6" and Enum.HumanoidRigType.R6 or Enum.HumanoidRigType.R15
+    hum.Parent = clone
+    for _, v in pairs(clone:GetDescendants()) do if v:IsA("BasePart") then v.CanCollide = false v.CanQuery = false end end
+    
+    clone.Parent = workspace
+    return clone, createdParts
+end
+
+local function attachCustomBody(dummyModel, cloneParts, bodyFileName, folderPath)
+    if not bodyFileName or bodyFileName == "" then return end
+    local path = folderPath .. "/" .. bodyFileName
+    
+    local isFileExists = false
+    pcall(function() isFileExists = isfile(path) end)
+    if not isFileExists then return end
+    
+    local success, data = pcall(function() return HttpService:JSONDecode(readfile(path)) end)
+    if not success or type(data) ~= "table" then return end
+    
+    local createdObjects = {}
+    
+    for _, item in ipairs(data) do
+        local part = Instance.new("Part")
+        part.Anchored = true 
+        part.CanCollide = false
+        part.CanQuery = false
+        part.Material = Enum.Material.SmoothPlastic
+        
+        local scaleVec = Vector3.new(1.5, 1.5, 1.5)
+        if item.Scale and #item.Scale >= 3 then scaleVec = Vector3.new(item.Scale[1], item.Scale[2], item.Scale[3]) end
+        
+        if item.FormType == "Cubo" then part.Shape = Enum.PartType.Block part.Size = scaleVec
+        elseif item.FormType == "Cilindro" then part.Shape = Enum.PartType.Cylinder part.Size = scaleVec
+        elseif item.FormType == "Esfera" then part.Shape = Enum.PartType.Ball part.Size = scaleVec
+        elseif item.FormType == "Formato Oval (Bola)" then
+            part.Shape = Enum.PartType.Ball part.Size = Vector3.new(2, 2, 2)
+            local mesh = Instance.new("SpecialMesh", part) mesh.MeshType = Enum.MeshType.Sphere mesh.Scale = scaleVec
+        else part.Shape = Enum.PartType.Block part.Size = scaleVec end
+        
+        part.Parent = dummyModel
+        createdObjects[item] = part
+        if item.ObjID then cloneParts[item.ObjID] = part end
+    end
+    
+    for _, item in ipairs(data) do
+        local part = createdObjects[item]
+        local targetName = item.AnchoredTo or "Torso"
+        local targetPart = cloneParts[targetName]
+        
+        if targetPart then
+            if item.CustomColor and item.Color and #item.Color >= 3 then part.Color = Color3.new(item.Color[1], item.Color[2], item.Color[3])
+            else part.Color = targetPart.Color end
+            
+            local offsetCF = CFrame.new()
+            if item.Offset and #item.Offset >= 12 then
+                offsetCF = CFrame.new(unpack(item.Offset))
+                part.CFrame = targetPart.CFrame * offsetCF
+            end
+            
+            if item.HasPhysics then
+                table.insert(customPhysicsObjects, {
+                    Part = part,
+                    TargetPart = targetPart,
+                    LocalOffset = offsetCF,
+                    PhysicsPower = item.PhysicsPower or 1.0,
+                    SpringAngle = Vector3.zero,
+                    SpringVelocity = Vector3.zero,
+                    LastPos = targetPart.Position
+                })
+            else
+                part.Anchored = false
+                local weld = Instance.new("WeldConstraint")
+                weld.Part0 = targetPart
+                weld.Part1 = part
+                weld.Parent = part
+            end
+        else part:Destroy() end
+    end
+end
+
+-- ======================================================
+-- LOOP DO PLAYER E EXECUÇÃO
+-- ======================================================
+function stopAnim()
+    isPlaying = false
+    ExecBtn.Text = "EXECUTAR"
+    ExecBtn.BackgroundColor3 = Color3.fromRGB(0, 170, 100)
+    if animConnection then animConnection:Disconnect() end
+    if dummy1 then dummy1:Destroy() end
+    if dummy2 then dummy2:Destroy() end
+    
+    table.clear(customPhysicsObjects)
+    
+    local cam = workspace.CurrentCamera
+    
+    if lp.Character then
+        local hrp = lp.Character:FindFirstChild("HumanoidRootPart")
+        local hum = lp.Character:FindFirstChildWhichIsA("Humanoid")
+        
+        -- FIX CAMERA: Retorna a câmera para o seu personagem ao parar
+        if hum then cam.CameraSubject = hum end
+        
+        if hrp then 
+            hrp.Anchored = false 
+            -- TELEPORTA DE VOLTA PARA O LUGAR ANTES DO EXECUTE
+            if myOrigCFrame then
+                hrp.CFrame = myOrigCFrame
+                myOrigCFrame = nil
+            end
+        end
+        setCharVisibility(lp.Character, true)
+    end
+    
+    if selectedPlayer and selectedPlayer.Character then
+        setCharVisibility(selectedPlayer.Character, true)
+    end
+end
+
+local isProcessing = false
+
+local function prepareCharacterForAnim(char)
+    if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if hum then hum.Sit = false hum:UnequipTools() end
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    if hrp then
+        for _, child in pairs(hrp:GetChildren()) do
+            if child:IsA("Weld") and child.Name == "SeatWeld" then child:Destroy() end
+        end
+    end
+end
+
+local function executeTest()
+    if isProcessing then return end
+    isProcessing = true
+    
+    if not selectedFile or not selectedPlayer then
+        AnimBtn.Text = "🎬 Selecione Arq/Alvo! ▼"
+        task.wait(2)
+        AnimBtn.Text = selectedFile and ("🎬 " .. selectedFile .. " ▼") or "🎬 Animação: Nenhuma ▼"
+        isProcessing = false
+        return
+    end
+    
+    local success, readData = pcall(function() return readfile(folderName .. "/" .. selectedFile) end)
+    if not success then isProcessing = false return end
+
+    local jsonData = HttpService:JSONDecode(readData)
+    
+    local p1Char = isPlayer1 and lp.Character or selectedPlayer.Character
+    local p2Char = isPlayer1 and selectedPlayer.Character or lp.Character
+    
+    table.clear(customPhysicsObjects)
+    
+    prepareCharacterForAnim(p1Char)
+    prepareCharacterForAnim(p2Char)
+    
+    dummy1, cloneParts1 = createClone(p1Char, jsonData.rigP1, isNaked)
+    dummy2, cloneParts2 = createClone(p2Char, jsonData.rigP2, isNaked)
+    
+    attachCustomBody(dummy1, cloneParts1, selectedFemaleBody, editorFolder)
+    attachCustomBody(dummy2, cloneParts2, selectedMaleBody, editorFolderMale)
+    
+    local realHRP = lp.Character:FindFirstChild("HumanoidRootPart")
+    if not realHRP then isProcessing = false return end
+    
+    -- IDENTIFICA QUEM INICIOU PARA PUXAR A POSIÇÃO CORRETA
+    local p1HRP = (isPlayer1 and lp.Character or selectedPlayer.Character):FindFirstChild("HumanoidRootPart")
+    
+    -- baseCFrame usa a posição sincronizada via chat ou a do HRP do Player 1 real
+    local baseCFrame = syncExecuteCFrame or (p1HRP and p1HRP.CFrame) or realHRP.CFrame
+    syncExecuteCFrame = nil 
+    
+    if not myOrigCFrame then
+        myOrigCFrame = realHRP.CFrame
+    end
+    
+    -- TELEPORTA O PRÓPRIO PERSONAGEM (RESOLVE A CAMERA) E DEIXA INVISÍVEL
+    realHRP.CFrame = baseCFrame
+    realHRP.Anchored = true
+    setCharVisibility(lp.Character, false)
+    
+    if selectedPlayer and selectedPlayer.Character then
+        setCharVisibility(selectedPlayer.Character, false)
+    end
+    
+    -- FIX CAMERA: Ancorar a câmera diretamente na cabeça do Dummy representativo
+    task.spawn(function()
+        task.wait(0.1)
+        local cam = workspace.CurrentCamera
+        if isPlayer1 and dummy1 and dummy1:FindFirstChild("Head") then
+            cam.CameraSubject = dummy1.Head
+        elseif not isPlayer1 and dummy2 and dummy2:FindFirstChild("Head") then
+            cam.CameraSubject = dummy2.Head
+        end
+    end)
+    
+    local frames = jsonData.frames
+    local maxTime = frames[#frames].time
+    local startTime = tick()
+    
+    isPlaying = true
+    ExecBtn.Text = "PARAR TESTE"
+    ExecBtn.BackgroundColor3 = Color3.fromRGB(170, 40, 40)
+    
+    animConnection = RunService.RenderStepped:Connect(function()
+        local currentTime = (tick() - startTime) % maxTime
+        
+        local currentFrame = frames[1]
+        for _, f in ipairs(frames) do
+            if f.time <= currentTime then currentFrame = f else break end
+        end
+        
+        local p1HRP_CF = baseCFrame
+        local p2HRP_CF = baseCFrame
+        if currentFrame.p2Offset then p2HRP_CF = baseCFrame * CFrame.new(unpack(currentFrame.p2Offset)) end
+        
+        for pName, cfData in pairs(currentFrame.p1) do
+            if cloneParts1[pName] then cloneParts1[pName].CFrame = p1HRP_CF * CFrame.new(unpack(cfData)) end
+        end
+        
+        for pName, cfData in pairs(currentFrame.p2) do
+            if cloneParts2[pName] then cloneParts2[pName].CFrame = p2HRP_CF * CFrame.new(unpack(cfData)) end
+        end
+        
+        for _, physData in ipairs(customPhysicsObjects) do
+            local currentPos = physData.TargetPart.Position
+            local deltaMovement = currentPos - physData.LastPos
+            physData.LastPos = currentPos
+            
+            if deltaMovement.Magnitude > 5 then deltaMovement = Vector3.zero end
+            
+            local localDelta = physData.TargetPart.CFrame:VectorToObjectSpace(deltaMovement)
+            local power = physData.PhysicsPower
+            
+            physData.SpringVelocity = physData.SpringVelocity + Vector3.new((localDelta.Y - localDelta.Z) * (0.8 * power), 0, -localDelta.X * (0.8 * power))
+            physData.SpringVelocity = physData.SpringVelocity * 0.85 
+            physData.SpringVelocity = physData.SpringVelocity + (-physData.SpringAngle * 0.15) 
+            physData.SpringAngle = physData.SpringAngle + physData.SpringVelocity
+            
+            physData.Part.CFrame = physData.TargetPart.CFrame * physData.LocalOffset * CFrame.Angles(physData.SpringAngle.X, physData.SpringAngle.Y, physData.SpringAngle.Z)
+        end
+    end)
+    
+    isProcessing = false 
+end
+
+-- ======================================================
+-- BOTÃO DE EXECUÇÃO
+-- ======================================================
+local lastExecClick = 0
+
+ExecBtn.MouseButton1Click:Connect(function()
+    if tick() - lastExecClick < 1.5 then return end
+    lastExecClick = tick()
+    
+    if isPlaying then
+        playEmote("92849748107049") -- EMOTE DE STOP PARA OS DOIS SCRIPTS
+        sendBackupSync("Stop") -- ENVIA O SINAL SECUNDÁRIO DE PARADA
+        stopAnim()
+        return
+    end
+
+    if pairedPlayer and selectedPlayer then
+        local p1HRP = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+        local p2HRP = selectedPlayer.Character and selectedPlayer.Character:FindFirstChild("HumanoidRootPart")
+        if p1HRP and p2HRP then
+            local dist = (p1HRP.Position - p2HRP.Position).Magnitude
+            if dist > 35 then
+                PairingStatus.Text = "Alvo muito longe! Aproxime-se."
+                return
+            end
+        end
+    end
+
+    if pairedPlayer and selectedFile then
+        local files = getSortedFiles(folderName)
+        local index = 1
+        for i, name in ipairs(files) do
+            if name == selectedFile then index = i break end
+        end
+        
+        local bodyNumStrF = "0"
+        if selectedFemaleBody then
+            local matchNum = selectedFemaleBody:match("(%d+)%.json$")
+            if matchNum then bodyNumStrF = matchNum end
+        end
+        
+        local bodyNumStrM = "0"
+        if selectedMaleBody then
+            local matchNum = selectedMaleBody:match("(%d+)%.json$")
+            if matchNum then bodyNumStrM = matchNum end
+        end
+        
+        local roleStr = isPlayer1 and "F" or "M"
+        local msg = tostring(index) .. "e" .. roleStr .. bodyNumStrF .. "m" .. bodyNumStrM
+        
+        if lp.Character and lp.Character:FindFirstChild("HumanoidRootPart") then
+            syncExecuteCFrame = lp.Character.HumanoidRootPart.CFrame
+        end
+
+        sendSync(msg)
+        playEmote("86400996382114") -- YES Emote (Início do Execute)
+    end
+    
+    executeTest()
+end)
+
+-- ======================================================
+-- RECEPÇÃO DO CHAT SYNC E CENSURA DO ROBLOX
+-- ======================================================
+local function onChatReceived(msg, sender)
+    if sender == lp then
+        if msg:match("#") and isPlaying then
+            -- Se a msg der hashtag previne erro forçando a parada pro amigo também
+            stopAnim()
+            playEmote("92849748107049")
+            sendBackupSync("Stop")
+            PairingStatus.Text = "Ação cancelada (Código censurado!)"
+        end
+        return
+    end
+
+    if pairedPlayer and sender == pairedPlayer then
+        local idxStr, roleStr, fNumStr, mNumStr = msg:match("^(%d+)e([FfMm])(%d+)m(%d+)$")
+        
+        if idxStr then
+            local index = tonumber(idxStr)
+            local files = getSortedFiles(folderName)
+            local fileToPlay = files[index]
+            
+            if fileToPlay then
+                selectedFile = fileToPlay
+                AnimBtn.Text = "🎬 " .. selectedFile .. " ▼"
+                
+                selectedPlayer = sender
+                PlayerBtn.Text = "👤 " .. sender.Name .. " ▼"
+                
+                local upperRole = string.upper(roleStr)
+                if upperRole == "F" then
+                    isPlayer1 = false
+                else
+                    isPlayer1 = true
+                end
+                updateRoleUI()
+                
+                if fNumStr == "0" then
+                    selectedFemaleBody = nil
+                    FemaleBodyBtn.Text = "👗 Corpo Fem: Nenhum ▼"
+                else
+                    local foundFemale = fNumStr .. ".json"
+                    pcall(function()
+                        if isfolder(editorFolder) then
+                            for _, ff in pairs(listfiles(editorFolder)) do
+                                local fName = ff:match("([^/]+)$") or ff:match("([^\\]+)$")
+                                if fName == fNumStr .. ".json" or fName:match("_" .. fNumStr .. "%.json$") then
+                                    foundFemale = fName
+                                    break
+                                end
+                            end
+                        end
+                    end)
+                    selectedFemaleBody = foundFemale
+                    FemaleBodyBtn.Text = "👗 " .. selectedFemaleBody .. " ▼"
+                end
+                
+                local foundMale = mNumStr .. ".json"
+                pcall(function()
+                    if isfolder(editorFolderMale) then
+                        for _, mf in pairs(listfiles(editorFolderMale)) do
+                            local mName = mf:match("([^/]+)$") or mf:match("([^\\]+)$")
+                            if mName == mNumStr .. ".json" or mName:match("_" .. mNumStr .. "%.json$") then
+                                foundMale = mName
+                                break
+                            end
+                        end
+                    end
+                end)
+                selectedMaleBody = foundMale
+                MaleBodyBtn.Text = "👔 " .. selectedMaleBody .. " ▼"
+                
+                if sender.Character and sender.Character:FindFirstChild("HumanoidRootPart") then
+                    syncExecuteCFrame = sender.Character.HumanoidRootPart.CFrame
+                end
+                
+                if not isPlaying then
+                    executeTest()
+                end
+            end
+        end
+    end
+end
+
+for _, p in pairs(Players:GetPlayers()) do
+    p.Chatted:Connect(function(msg) onChatReceived(msg, p) end)
+end
+Players.PlayerAdded:Connect(function(p)
+    p.Chatted:Connect(function(msg) onChatReceived(msg, p) end)
+end)
